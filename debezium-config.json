@@ -1,0 +1,23 @@
+{
+  "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+  "database.hostname": "postgres",
+  "database.port": "5432",
+  "database.user": "oltp_user",
+  "database.password": "oltp_pass",
+  "database.dbname": "oltp",
+  "topic.prefix": "oltp",
+  "plugin.name": "pgoutput",
+  "publication.autocreate.mode": "filtered",
+  "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "key.converter.schemas.enable": "false",
+  "value.converter.schemas.enable": "false",
+  "transforms": "unwrap",
+  "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+  "transforms.unwrap.drop.tombstones": "false",
+  "snapshot.mode": "initial",
+  "heartbeat.interval.ms": "10000",
+  "max.batch.size": "2048",
+  "max.queue.size": "8192",
+  "decimal.handling.mode": "double"
+}

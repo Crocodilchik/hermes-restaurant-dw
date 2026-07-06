@@ -1,0 +1,88 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Jupyter Notebook
+.ipynb_checkpoints/
+
+# dbt
+dbt_project/target/
+dbt_project/logs/
+dbt_project/dbt_packages/
+*.duckdb
+
+# Logs
+*.log
+
+# Temporary files
+error_manifest.json
+*.bak
+*.tmp
+*.swp
+*.swo
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+
+# Secrets
+*.pem
+*.key
+credentials.json
+
+# Spark distribution
+spark-*.tgz
+spark-*/
+
+# AWS SDK JAR
+aws-java-sdk-bundle-*.jar
+
+# Large binary files
+*.jar
+*.tgz
+*.zip
+
+# Test and diagnostic scripts
+_test_uuids.py
+check_bronze_statuses.py
+test_pg.py
+test_pg2.py
+test_pg3.py
+register-all-debezium.sh
+
+# Temporary scripts
+*.tmp
+*.bak
+# dbt user config
+dbt_project/.user.yml
+
+# Temporary dbt analyses
+dbt_project/analyses/
+
+# Temporary notebooks
+dbt_project/kpi_dashboard.ipynb
+
+# JAR files (download via setup.sh)
+jars/
+
+# Spark work-dir temp files
+spark/work-dir/

@@ -1,0 +1,914 @@
+version: 2
+
+models:
+  # =============================================================================
+  # STAGING — 14 models
+  # =============================================================================
+  - name: stg_cafes
+    description: "Staging: raw café data from CDC (Bronze → Silver), SCD2 source"
+    columns:
+      - name: cafe_id
+        description: "Natural key — unique café identifier from operational system"
+        tests: [not_null, unique]
+      - name: name
+        description: "Café display name"
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp — begins a version slice"
+        tests: [not_null]
+
+  - name: stg_employees
+    description: "Staging: raw employee data from CDC (Bronze → Silver), SCD2 source"
+    columns:
+      - name: employee_id
+        description: "Natural key — unique employee identifier"
+        tests: [not_null, unique]
+      - name: full_name
+        description: "Employee full name (first + last)"
+        tests: [not_null]
+      - name: role
+        description: "Job role: waiter, driver, chef, manager, etc."
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+
+  - name: stg_menu_items
+    description: "Staging: raw menu item data from CDC, SCD2 source (price/status changes)"
+    columns:
+      - name: item_id
+        description: "Natural key — unique menu item identifier"
+        tests: [not_null, unique]
+      - name: name
+        description: "Menu item display name"
+        tests: [not_null]
+      - name: is_active
+        description: "Whether the item is currently available for ordering"
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+
+  - name: stg_ingredients
+    description: "Staging: raw ingredient data from CDC, SCD2 source (cost/shelf-life changes)"
+    columns:
+      - name: ingredient_id
+        description: "Natural key — unique ingredient identifier"
+        tests: [not_null, unique]
+      - name: name
+        description: "Ingredient display name"
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+
+  - name: stg_customers
+    description: "Staging: raw customer data from CDC, SCD2 source (loyalty tier changes)"
+    columns:
+      - name: customer_id
+        description: "Natural key — unique customer identifier"
+        tests: [not_null, unique]
+      - name: name
+        description: "Customer display name"
+        tests: [not_null]
+      - name: email
+        description: "Customer email address"
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+
+  - name: stg_customer_addresses
+    description: "Staging: customer delivery addresses from CDC, SCD2 source"
+    columns:
+      - name: address_id
+        description: "Natural key — unique address identifier"
+        tests: [not_null, unique]
+      - name: customer_id
+        description: "Natural key — FK to customer who owns this address"
+        tests: [not_null]
+      - name: address_text
+        description: "Full delivery address text"
+        tests: [not_null]
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+
+  - name: stg_categories
+    description: "Staging: menu categories (static — no SCD2)"
+    columns:
+      - name: category_id
+        description: "Natural key — unique category identifier"
+        tests: [not_null, unique]
+      - name: name
+        description: "Category display name (e.g., 'Beverages', 'Main Course')"
+        tests: [not_null]
+
+  - name: stg_recipe_ingredients
+    description: "Staging: recipe composition (item ↔ ingredient mapping)"
+    columns:
+      - name: item_id
+        description: "FK to menu item"
+        tests: [not_null]
+      - name: ingredient_id
+        description: "FK to ingredient"
+        tests: [not_null]
+      - name: qty_per_unit
+        description: "Quantity of ingredient per one menu item (recipe portion)"
+        tests: [not_null]
+
+  - name: stg_orders
+    description: "Staging: operational orders — latest state (non-CDC)"
+    columns:
+      - name: order_id
+        description: "Natural key — unique order identifier"
+        tests: [not_null, unique]
+      - name: cafe_id
+        description: "FK to café where order was placed"
+        tests: [not_null]
+      - name: status
+        description: "Current order status: CREATED, PAID, PREPARING, READY, DISPATCHED, COMPLETED, CANCELLED"
+        tests: [not_null]
+      - name: event_time
+        description: "Timestamp of the latest status event"
+        tests: [not_null]
+
+  - name: stg_orders_all_transitions
+    description: "Staging: all order status transitions from Silver Iceberg order_status_transitions (APPEND-only CDC changelog — preserves full order lifecycle)"
+    columns:
+      - name: order_id
+        description: "FK to order"
+        tests: [not_null]
+      - name: status
+        description: "Status at this transition point"
+        tests: [not_null]
+      - name: event_time
+        description: "When this transition occurred"
+        tests: [not_null]
+
+  - name: stg_order_lines
+    description: "Staging: order line items (CDC)"
+    columns:
+      - name: line_id
+        description: "Natural key — unique line item identifier"
+        tests: [not_null, unique]
+      - name: order_id
+        description: "FK to parent order"
+        tests: [not_null]
+      - name: item_id
+        description: "FK to menu item ordered"
+        tests: [not_null]
+      - name: event_time
+        description: "Timestamp of the line item event"
+        tests: [not_null]
+
+  - name: stg_order_reviews
+    description: "Staging: customer reviews (CDC)"
+    columns:
+      - name: review_id
+        description: "Natural key — unique review identifier"
+        tests: [not_null, unique]
+      - name: order_id
+        description: "FK to reviewed order"
+        tests: [not_null]
+      - name: employee_id
+        description: "FK to employee being reviewed"
+        tests: [not_null]
+      - name: event_time
+        description: "When the review was submitted"
+        tests: [not_null]
+
+  - name: stg_inventory_movements
+    description: "Staging: inventory stock movements — RECEIPT, USAGE, WASTE, ADJUSTMENT (CDC)"
+    columns:
+      - name: movement_id
+        description: "Natural key — unique movement identifier"
+        tests: [not_null, unique]
+      - name: cafe_id
+        description: "FK to café"
+        tests: [not_null]
+      - name: ingredient_id
+        description: "FK to ingredient"
+        tests: [not_null]
+      - name: movement_type
+        description: "Movement type: RECEIPT (inbound), USAGE (consumed in cooking), WASTE (spoiled), ADJUSTMENT (manual correction)"
+        tests: [not_null]
+      - name: quantity
+        description: "Signed quantity: positive for RECEIPT, negative absolute for USAGE/WASTE, signed for ADJUSTMENT"
+        tests: [not_null]
+      - name: event_time
+        description: "When the movement occurred"
+        tests: [not_null]
+
+  - name: stg_operation_events
+    description: "Staging: operational events from Redpanda (price overrides, menu changes, etc.)"
+    columns:
+      - name: event_id
+        description: "Natural key — unique event identifier"
+        tests: [not_null]
+      - name: entity_type
+        description: "Which entity was affected: ORDER, MENU_ITEM, EMPLOYEE, etc."
+        tests: [not_null]
+      - name: event_type
+        description: "Event action: MANUAL_PRICE_OVERRIDE, STATUS_CHANGE, ITEM_ADDED, etc."
+        tests: [not_null]
+      - name: entity_id
+        description: "FK to the affected entity"
+        tests: [not_null]
+      - name: occurred_at
+        description: "When the event occurred"
+        tests: [not_null]
+
+  # =============================================================================
+  # DIMENSIONS — 7 models
+  # =============================================================================
+  - name: dim_cafe
+    description: "SCD Type 2 dimension — café locations. Each row is one version slice of a café."
+    columns:
+      - name: cafe_sk
+        description: "Surrogate key — MD5 hash of (cafe_id + valid_from), uniquely identifies each SCD2 version slice"
+        tests: [not_null, unique]
+      - name: cafe_id
+        description: "Natural key — unique café identifier from operational source"
+        tests: [not_null]
+      - name: name
+        description: "Café display name"
+      - name: city
+        description: "City where the café is located"
+      - name: address
+        description: "Physical street address"
+      - name: status
+        description: "Operational status: active, closed, under_renovation"
+      - name: valid_from
+        description: "SCD2 validity start timestamp — when this version became effective"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp — exclusive upper bound; NULL means still current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for the currently active version, FALSE for historical slices"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "Only one current version per natural key at any time (SCD2 integrity)"
+          arguments:
+            natural_key: cafe_id
+
+  - name: dim_employee
+    description: "SCD Type 2 dimension — restaurant staff with role and café assignment history"
+    columns:
+      - name: emp_sk
+        description: "Surrogate key — MD5 hash of (employee_id + valid_from)"
+        tests: [not_null, unique]
+      - name: employee_id
+        description: "Natural key — unique employee identifier"
+        tests: [not_null]
+      - name: full_name
+        description: "Employee full name"
+      - name: role
+        description: "Job role: waiter, driver, chef, manager"
+      - name: cafe_sk
+        description: "Surrogate key reference to dim_cafe — resolved via Point-in-Time join"
+      - name: hire_date
+        description: "Date the employee was hired"
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp; NULL = current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for currently active version"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "SCD2 integrity: at most one current version per employee_id"
+          arguments:
+            natural_key: employee_id
+
+  - name: dim_menu_item
+    description: "SCD Type 2 dimension — menu items with price/status history"
+    columns:
+      - name: item_sk
+        description: "Surrogate key — MD5 hash of (item_id + valid_from)"
+        tests: [not_null, unique]
+      - name: item_id
+        description: "Natural key — unique menu item identifier"
+        tests: [not_null]
+      - name: name
+        description: "Menu item display name"
+      - name: category
+        description: "Category name joined from stg_categories (e.g., 'Appetizers', 'Desserts')"
+      - name: selling_price
+        description: "Current selling price for this version slice"
+      - name: is_active
+        description: "Whether the item is available for ordering in this version"
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp; NULL = current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for currently active version"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "SCD2 integrity: at most one current version per item_id"
+          arguments:
+            natural_key: item_id
+
+  - name: dim_ingredient
+    description: "SCD Type 2 dimension — food ingredients with cost/shelf-life history"
+    columns:
+      - name: ingredient_sk
+        description: "Surrogate key — MD5 hash of (ingredient_id + valid_from)"
+        tests: [not_null, unique]
+      - name: ingredient_id
+        description: "Natural key — unique ingredient identifier"
+        tests: [not_null]
+      - name: name
+        description: "Ingredient display name"
+      - name: unit
+        description: "Unit of measure: kg, g, L, ml, pcs"
+      - name: default_cost_per_unit
+        description: "Standard cost per unit for COGS calculation in this version slice"
+      - name: default_shelf_life_days
+        description: "Expected shelf life in days for spoilage risk calculation"
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp; NULL = current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for currently active version"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "SCD2 integrity: at most one current version per ingredient_id"
+          arguments:
+            natural_key: ingredient_id
+
+  - name: dim_customer
+    description: "SCD Type 2 dimension — restaurant customers with loyalty tier history"
+    columns:
+      - name: cust_sk
+        description: "Surrogate key — MD5 hash of (customer_id + valid_from)"
+        tests: [not_null, unique]
+      - name: customer_id
+        description: "Natural key — unique customer identifier"
+        tests: [not_null]
+      - name: name
+        description: "Customer display name"
+      - name: email
+        description: "Customer email address"
+      - name: loyalty_tier
+        description: "Loyalty tier: bronze, silver, gold, platinum"
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp; NULL = current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for currently active version"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "SCD2 integrity: at most one current version per customer_id"
+          arguments:
+            natural_key: customer_id
+
+  - name: dim_address
+    description: "SCD Type 2 dimension — customer delivery addresses with version history"
+    columns:
+      - name: address_sk
+        description: "Surrogate key — MD5 hash of (address_id + valid_from)"
+        tests: [not_null, unique]
+      - name: address_id
+        description: "Natural key — unique address identifier"
+        tests: [not_null]
+      - name: address_text
+        description: "Full delivery address"
+      - name: valid_from
+        description: "SCD2 validity start timestamp"
+        tests: [not_null]
+      - name: valid_to
+        description: "SCD2 validity end timestamp; NULL = current"
+      - name: is_current
+        description: "SCD2 flag: TRUE for currently active version"
+        tests: [not_null]
+    tests:
+      - unique_current_per_nk:
+          description: "SCD2 integrity: at most one current version per address_id"
+          arguments:
+            natural_key: address_id
+
+  - name: dim_date
+    description: "Calendar dimension — generated date range 2020-01-01 through current_date + 1 year. Used as role-playing date dimension across all fact tables."
+    columns:
+      - name: date_sk
+        description: "Surrogate key — MD5 hash of formal_date, integer representation"
+        tests: [not_null, unique]
+      - name: formal_date
+        description: "Canonical date (DATE type) — primary join key for fact tables"
+        tests: [not_null, unique]
+      - name: year
+        description: "Calendar year"
+      - name: month
+        description: "Calendar month (1–12)"
+      - name: day
+        description: "Day of month (1–31)"
+      - name: quarter
+        description: "Calendar quarter (1–4)"
+      - name: is_weekend
+        description: "TRUE for Saturday and Sunday"
+      - name: is_holiday
+        description: "TRUE for Russian public holidays"
+
+  # =============================================================================
+  # FACTS — 6 models
+  # =============================================================================
+  - name: fact_sales
+    description: "Transactional fact — one row per order line. Dynamic COGS via recipe explosion + Point-in-Time ingredient cost. Incrementally loaded."
+    columns:
+      - name: sale_sk
+        description: "Surrogate key — MD5 hash of (line_id + event_time)"
+        tests: [not_null, unique]
+      - name: order_line_id
+        description: "Degenerate dimension — original line_id from stg_order_lines"
+        tests: [not_null, unique]
+      - name: order_id
+        description: "Degenerate dimension — parent order identifier"
+      - name: date_sk
+        description: "FK to dim_date (order date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: cafe_sk
+        description: "FK to dim_cafe — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cafe')
+                field: cafe_sk
+      - name: item_sk
+        description: "FK to dim_menu_item — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_menu_item')
+                field: item_sk
+      - name: cust_sk
+        description: "FK to dim_customer — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: cust_sk
+      - name: address_sk
+        description: "FK to dim_address — delivery address at time of order"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_address')
+                field: address_sk
+      - name: server_sk
+        description: "FK to dim_employee — waiter who served the order (nullable for self-service)"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_employee')
+                field: emp_sk
+              config:
+                where: server_sk is not null
+      - name: driver_sk
+        description: "FK to dim_employee — driver who delivered the order (nullable for dine-in)"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_employee')
+                field: emp_sk
+              config:
+                where: driver_sk is not null
+      - name: quantity
+        description: "Number of units of this item ordered"
+      - name: base_amount
+        description: "Base price × quantity — undiscounted line total"
+      - name: discount_amount
+        description: "Discount applied: base_price × (discount_pct / 100) × quantity"
+      - name: final_amount
+        description: "Final paid amount after discount: final_price × quantity"
+        tests: [not_null]
+      - name: cost_amount
+        description: "Dynamic COGS: sum of ingredient costs via recipe explosion, or 30% of base_price fallback"
+      - name: margin_amount
+        description: "Gross margin: final_amount − cost_amount"
+      - name: order_type
+        description: "Order type: dine_in, takeaway, delivery"
+      - name: created_at
+        description: "Timestamp of the order line event"
+
+  - name: fact_order_lifecycle
+    description: "Accumulating snapshot fact — one row per order. Aggregates all CDC status transitions into lifecycle timestamps (created→paid→preparing→ready→dispatched→completed/cancelled). Incrementally loaded."
+    columns:
+      - name: order_lifecycle_sk
+        description: "Surrogate key — MD5 hash of (order_id + created_at)"
+        tests: [not_null, unique]
+      - name: order_id
+        description: "Degenerate dimension — original order identifier"
+        tests: [not_null]
+      - name: date_sk
+        description: "FK to dim_date (order creation date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: cafe_sk
+        description: "FK to dim_cafe — resolved via Point-in-Time SCD2 join at order creation"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cafe')
+                field: cafe_sk
+      - name: cust_sk
+        description: "FK to dim_customer — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: cust_sk
+      - name: waiter_sk
+        description: "FK to dim_employee — waiter assigned at time of order"
+      - name: driver_sk
+        description: "FK to dim_employee — driver assigned at time of order"
+      - name: created_at
+        description: "Order creation timestamp (earliest transition)"
+      - name: paid_at
+        description: "PAID status timestamp"
+      - name: prep_started_at
+        description: "PREPARING status timestamp — kitchen work begins"
+      - name: prep_finished_at
+        description: "READY status timestamp — preparation complete"
+      - name: dispatched_at
+        description: "DISPATCHED status timestamp — driver picked up order"
+      - name: completed_at
+        description: "COMPLETED status timestamp — delivered to customer"
+      - name: prep_duration_min
+        description: "KPI input: time from PREPARING to READY in minutes. NULL if either timestamp is missing."
+      - name: delivery_duration_min
+        description: "KPI input: time from DISPATCHED to COMPLETED in minutes. NULL if either timestamp is missing."
+      - name: final_status
+        description: "Last known status: CREATED, PAID, PREPARING, READY, DISPATCHED, COMPLETED, or CANCELLED"
+      - name: is_cancelled
+        description: "TRUE if the order was cancelled at any point"
+        tests: [not_null]
+      - name: watermark_at
+        description: "Latest transition timestamp — used for incremental loading boundary"
+
+  - name: fact_reviews
+    description: "Transactional fact — one row per customer review. Incrementally loaded."
+    columns:
+      - name: review_sk
+        description: "Surrogate key — MD5 hash of (review_id + event_time)"
+        tests: [not_null, unique]
+      - name: order_id
+        description: "Degenerate dimension — FK to reviewed order"
+        tests: [not_null]
+      - name: date_sk
+        description: "FK to dim_date (review date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: cafe_sk
+        description: "FK to dim_cafe — café where order was placed (resolved via stg_orders)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cafe')
+                field: cafe_sk
+      - name: cust_sk
+        description: "FK to dim_customer — reviewer, resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: cust_sk
+      - name: employee_sk
+        description: "FK to dim_employee — reviewed employee (nullable if review has no target employee)"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_employee')
+                field: emp_sk
+              config:
+                where: employee_sk is not null
+      - name: rating
+        description: "Numerical rating (e.g., 1–5)"
+      - name: comment
+        description: "Free-text review comment"
+      - name: created_at
+        description: "When the review was submitted"
+
+  - name: fact_inventory_movements
+    description: "Transactional fact — one row per inventory stock movement (RECEIPT, USAGE, WASTE, ADJUSTMENT). Incrementally loaded."
+    columns:
+      - name: movement_sk
+        description: "Surrogate key — MD5 hash of (movement_id + event_time)"
+        tests: [not_null, unique]
+      - name: movement_id
+        description: "Degenerate dimension — original movement_id from operational system"
+      - name: cafe_id
+        description: "Natural key — café identifier (resolved to cafe_sk below)"
+      - name: ingredient_id
+        description: "Natural key — ingredient identifier (resolved to ingredient_sk below)"
+      - name: date_sk
+        description: "FK to dim_date (movement date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: cafe_sk
+        description: "FK to dim_cafe — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cafe')
+                field: cafe_sk
+      - name: ingredient_sk
+        description: "FK to dim_ingredient — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_ingredient')
+                field: ingredient_sk
+      - name: movement_type
+        description: "Movement type: RECEIPT, USAGE, WASTE, ADJUSTMENT"
+        tests: [not_null]
+      - name: quantity
+        description: "Signed quantity: positive for RECEIPT, negative for USAGE/WASTE, signed for ADJUSTMENT"
+      - name: order_line_id
+        description: "Link to order line if usage is tied to a specific order"
+      - name: reference_id
+        description: "Business reference for the movement (PO number, ticket ID, etc.)"
+      - name: created_at
+        description: "Timestamp of the inventory movement"
+
+  - name: fact_inventory_balance
+    description: "Periodic snapshot fact — daily running balance per café/ingredient. Computes opening/closing balance from cumulative movement sums. Incrementally loaded."
+    columns:
+      - name: balance_sk
+        description: "Surrogate key — MD5 hash of (cafe_id || ingredient_id + snapshot_date)"
+        tests: [not_null, unique]
+      - name: date_sk
+        description: "FK to dim_date (snapshot date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: cafe_sk
+        description: "FK to dim_cafe — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_cafe')
+                field: cafe_sk
+      - name: ingredient_sk
+        description: "FK to dim_ingredient — resolved via Point-in-Time SCD2 join"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_ingredient')
+                field: ingredient_sk
+      - name: opening_balance
+        description: "Stock quantity at start of day (before any movements)"
+      - name: closing_balance
+        description: "Stock quantity at end of day (after all movements)"
+      - name: received_qty
+        description: "Total RECEIPT quantity for the day"
+      - name: used_qty
+        description: "Total USAGE quantity for the day"
+      - name: wasted_qty
+        description: "Total WASTE quantity for the day"
+      - name: adjustment_qty
+        description: "Total ADJUSTMENT quantity for the day (signed: +/−)"
+      - name: snapshot_date
+        description: "Snapshot date (DATE) — redundant with dim_date, used for incremental boundary"
+
+  - name: fact_operation_log
+    description: "Transactional fact — operational event log from Redpanda (manual overrides, status changes, etc.). Incrementally loaded."
+    columns:
+      - name: event_sk
+        description: "Surrogate key — MD5 hash of (event_id + occurred_at)"
+        tests: [not_null, unique]
+      - name: date_sk
+        description: "FK to dim_date (event date)"
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_sk
+      - name: entity_type
+        description: "Affected entity: ORDER, MENU_ITEM, EMPLOYEE, etc."
+        tests: [not_null]
+      - name: event_type
+        description: "Event action: MANUAL_PRICE_OVERRIDE, STATUS_CHANGE, ITEM_ADDED, etc."
+      - name: entity_id
+        description: "FK to the affected entity"
+      - name: emp_sk
+        description: "FK to dim_employee — employee who triggered the event (nullable)"
+        tests:
+          - relationships:
+              arguments:
+                to: ref('dim_employee')
+                field: emp_sk
+              config:
+                where: emp_sk is not null
+      - name: occurred_at
+        description: "When the event occurred"
+      - name: is_manual_override
+        description: "TRUE if event_type = 'MANUAL_PRICE_OVERRIDE', cast from staging boolean"
+
+  # =============================================================================
+  # KPIS — 6 models
+  # =============================================================================
+  - name: kpi_prep_time
+    description: "KPI 1 (Operational): Average PREPARING → READY time per café/day. Measures kitchen efficiency. Excludes cancelled orders. Includes percentiles for outlier detection."
+    columns:
+      - name: report_date
+        description: "Reporting date (formal_date from dim_date)"
+        tests: [not_null]
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name for readability"
+      - name: orders_count
+        description: "Number of orders with prep data on this date"
+      - name: avg_prep_time_min
+        description: "Mean PREPARING→READY time in minutes — core KPI metric"
+        tests: [not_null]
+      - name: min_prep_time_min
+        description: "Fastest prep time of the day"
+      - name: max_prep_time_min
+        description: "Slowest prep time of the day"
+      - name: p50_prep_time_min
+        description: "Median prep time (50th percentile)"
+      - name: p95_prep_time_min
+        description: "95th percentile prep time — identifies slowest 5% of orders"
+
+  - name: kpi_revenue_with_cogs
+    description: "KPI 2 (Operational): Daily revenue with dynamic COGS margin per café. Aggregated from fact_sales — includes gross revenue, discounts, net revenue, COGS, and margin percentage."
+    columns:
+      - name: report_date
+        description: "Reporting date"
+        tests: [not_null]
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name"
+      - name: total_orders
+        description: "Number of distinct orders on this date"
+      - name: total_items_sold
+        description: "Total quantity of items sold"
+      - name: gross_revenue
+        description: "Undiscounted revenue: sum of base_amount (before discounts)"
+      - name: total_discounts
+        description: "Total discount amount applied"
+      - name: net_revenue
+        description: "Final revenue after discounts — core KPI metric: sum of final_amount"
+        tests: [not_null]
+      - name: total_cogs
+        description: "Total cost of goods sold: sum of dynamic recipe-based ingredient costs"
+      - name: gross_margin
+        description: "Gross margin: net_revenue − total_cogs"
+      - name: margin_pct
+        description: "Margin percentage: (gross_margin / net_revenue) × 100"
+
+  - name: kpi_delay_deficit_correlation
+    description: "KPI 3 (Diagnostic): Pearson correlation between order prep delays and ingredient waste/deficit. Uses Point-in-Time SCD2 joins on daily waste and daily prep metrics. NULL when std_prep × std_waste = 0 (no variance — Pearson is undefined)."
+    columns:
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name"
+      - name: days_with_data
+        description: "Number of days with both prep and waste data used in the correlation"
+      - name: avg_prep_time_min
+        description: "Mean daily prep time over the period"
+      - name: avg_daily_waste_qty
+        description: "Mean daily waste quantity over the period"
+      - name: correlation_coefficient
+        description: "Pearson correlation coefficient — measures linear relationship between prep delays and waste: >0.5 strong positive, >0.3 moderate, <−0.3 negative. NULL when no variance in data (std_prep × std_waste = 0) — legitimate case."
+      - name: diagnosis
+        description: "Human-readable interpretation of the correlation coefficient"
+
+  - name: kpi_cancellation_funnel
+    description: "KPI 4 (Diagnostic): Order cancellation funnel — tracks orders through status stages, calculates drop-off percentages at each transition to identify bottlenecks. Uses Point-in-Time SCD2 joins for café resolution."
+    columns:
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name"
+      - name: total_orders
+        description: "Total distinct orders that entered the funnel"
+        tests: [not_null]
+      - name: stage_created
+        description: "Orders that reached CREATED status"
+      - name: stage_paid
+        description: "Orders that reached PAID status"
+      - name: dropoff_created_to_paid_pct
+        description: "Drop-off percentage from CREATED to PAID — payment bottleneck indicator"
+      - name: stage_preparing
+        description: "Orders that reached PREPARING status"
+      - name: dropoff_paid_to_preparing_pct
+        description: "Drop-off percentage from PAID to PREPARING — order acceptance bottleneck"
+      - name: stage_ready
+        description: "Orders that reached READY status"
+      - name: dropoff_preparing_to_ready_pct
+        description: "Drop-off percentage from PREPARING to READY — kitchen bottleneck indicator"
+      - name: stage_dispatched
+        description: "Orders that reached DISPATCHED status"
+      - name: stage_completed
+        description: "Orders that reached COMPLETED status"
+      - name: stage_cancelled
+        description: "Orders with CANCELLED as final status"
+      - name: cancellation_rate_pct
+        description: "Overall cancellation rate: cancelled / total_orders × 100"
+      - name: bottleneck_stage
+        description: "Stage with highest absolute drop-off — identifies the main bottleneck"
+
+  - name: kpi_spoilage_risk
+    description: "KPI 5 (Prescriptive): Spoilage Risk Index (SRI) per ingredient per café. SRI = weighted remaining stock (favouring near-expiry items) / average 7-day consumption rate. Trigger: SRI > 0.8 → auto-promo recommended for dishes containing the ingredient."
+    columns:
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name"
+      - name: ingredient_id
+        description: "Natural key — ingredient identifier"
+        tests: [not_null]
+      - name: ingredient_name
+        description: "Ingredient display name"
+      - name: unit
+        description: "Unit of measure for the ingredient"
+      - name: current_balance
+        description: "Current stock balance: sum of all movements (RECEIPT − USAGE − WASTE + ADJUSTMENT)"
+      - name: avg_daily_consumption
+        description: "Average daily consumption over the last 7 days — used as denominator in SRI"
+      - name: weighted_remaining_stock
+        description: "Weighted stock: items expiring within 3 days weighted ×1.5, others ×0.5 — penalizes near-expiry inventory"
+      - name: spoilage_risk_index
+        description: "SRI metric: weighted_remaining_stock / avg_daily_consumption. >0.8 = risk (auto-promo), >0.5 = warning, ≤0.5 = OK"
+        tests: [not_null]
+      - name: prescriptive_action
+        description: "Prescriptive recommendation based on SRI threshold: 'RISK: Auto-promo recommended', 'WARNING: Monitor stock levels', or 'OK: Normal inventory turnover'"
+      - name: affected_menu_items
+        description: "Comma-separated list of menu items that use this ingredient — targets for auto-promo"
+
+  - name: kpi_bottleneck_index
+    description: "KPI 6 (Prescriptive): Kitchen-Delivery Bottleneck Index. Percentage of deliveries where driver wait > 15 minutes during each hour. Trigger: >40% suggests increasing estimated_delivery_time by +20 min and hiding from aggregators."
+    columns:
+      - name: report_date
+        description: "Reporting date"
+      - name: cafe_id
+        description: "Natural key — café identifier"
+        tests: [not_null]
+      - name: cafe_name
+        description: "Café display name"
+      - name: hour_of_day
+        description: "Hour (0–23) — identifies peak-hour bottlenecks"
+        tests: [not_null]
+      - name: total_deliveries
+        description: "Total deliveries with dispatch data in this hour"
+      - name: deliveries_with_long_wait
+        description: "Deliveries where driver wait exceeded 15 minutes"
+      - name: bottleneck_pct
+        description: "Percentage of deliveries with long wait: deliveries_with_long_wait / deliveries_with_data × 100. NULL when deliveries_with_long_wait = 0 (no delivery data)."
+      - name: prescriptive_action
+        description: "Prescriptive recommendation: 'BOTTLENECK: +20 min' if >40%, 'WARNING' if >40% single hour, else 'OK'"

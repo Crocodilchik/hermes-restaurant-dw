@@ -1,0 +1,25 @@
+name: 'restaurant_analytics'
+version: '1.0.0'
+config-version: 2
+
+profile: 'restaurant_analytics'
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+target-path: "target"
+
+clean-targets:
+  - "target"
+
+models:
+  restaurant_analytics:
+    stage:
+      +materialized: view
+    dim:
+      +materialized: table
+    fact:
+      +materialized: incremental
+    kpi:
+      +materialized: table

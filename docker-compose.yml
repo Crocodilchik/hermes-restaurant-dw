@@ -1,0 +1,366 @@
+# =============================================================================
+# Hermes Restaurant DW — Full-Stack Data Platform
+# Docker Compose v3.9
+# =============================================================================
+# Services:
+#   PostgreSQL 16 (OLTP, no SCD2)          → port 5432
+#   Debezium Connect (CDC from PG→Redpanda) → port 8083
+#   Redpanda (Kafka-compatible broker)      → port 9092
+#   MinIO (S3-compatible object store)      → ports 9000, 9001
+#   Spark Master + Worker                   → ports 8080, 8081, 7077
+#   Hive Metastore DB (PostgreSQL)          → port 5433
+#   Hive Metastore (Iceberg catalog)        → port 9083
+#
+#   Init containers: OLTP schema, MinIO buckets, Redpanda topics
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # 1. PostgreSQL — OLTP Database
+  # ===========================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: oltp_user
+      POSTGRES_PASSWORD: oltp_pass
+      POSTGRES_DB: oltp
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init/oltp:/docker-entrypoint-initdb.d:ro
+    command: |
+      -c wal_level=logical
+      -c max_wal_senders=15
+      -c max_replication_slots=15
+      -c shared_preload_libraries=pg_stat_statements
+      -c track_activity_query_size=16384
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oltp_user -d oltp"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 2. Debezium Connect — CDC from PostgreSQL
+  # ===========================================================================
+  debezium:
+    image: debezium/connect:2.7.3.Final
+    container_name: debezium
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:9092
+      GROUP_ID: debezium-connect
+      CONFIG_STORAGE_TOPIC: debezium_config
+      OFFSET_STORAGE_TOPIC: debezium_offset
+      STATUS_STORAGE_TOPIC: debezium_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_PLUGIN_PATH: /kafka/connect
+    ports:
+      - "8083:8083"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8083/connectors"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # Debezium Connector Registration — one-shot init
+  # ===========================================================================
+  debezium-init:
+    image: curlimages/curl:latest
+    container_name: debezium-init
+    depends_on:
+      debezium:
+        condition: service_healthy
+    volumes:
+      - ./init/debezium:/init:ro
+    entrypoint: ["/bin/sh", "/init/register-connectors.sh"]
+    environment:
+      DEBEZIUM_URL: http://debezium:8083
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: oltp_user
+      PG_PASSWORD: oltp_pass
+      PG_DB: oltp
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 3. Redpanda — Event Broker (Kafka-compatible)
+  # ===========================================================================
+  redpanda:
+    image: redpandadata/redpanda:v24.3.6
+    container_name: redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=512M
+      - --reserve-memory=0M
+      - --overprovisioned
+      - --kafka-addr=0.0.0.0:9092
+      - --advertise-kafka-addr=redpanda:9092
+      - --pandaproxy-addr=0.0.0.0:8082
+      - --advertise-pandaproxy-addr=redpanda:8082
+    ports:
+      - "9092:9092"
+      - "8082:8082"
+      - "9644:9644"
+    volumes:
+      - rp_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster info --brokers localhost:9092 2>&1 | grep -q 'Healthy' || rpk cluster info --brokers localhost:9092"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # Redpanda Topic Initialisation — one-shot
+  # ===========================================================================
+  redpanda-init:
+    image: redpandadata/redpanda:v24.3.6
+    container_name: redpanda-init
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/sh"]
+    command:
+      - -c
+      - |
+        echo "=== Creating Redpanda topics ==="
+
+        # Debezium internal topics — MUST have cleanup.policy=compact
+        # Delete first if they exist with wrong config
+        for t in debezium_config debezium_offset debezium_status; do
+          rpk topic delete "$$t" --brokers redpanda:9092 2>/dev/null || true
+          sleep 1
+          rpk topic create "$$t" -r 1 -p 1 \
+            -c cleanup.policy=compact \
+            --brokers redpanda:9092 2>/dev/null || true
+          echo "  Created: $$t (compact)"
+        done
+
+        # OLTP CDC topics (12 tables)
+        for tbl in cafes employees customers customer_addresses categories \
+                   menu_items ingredients recipe_ingredients orders order_lines \
+                   order_reviews inventory_movements; do
+          echo "  Creating: oltp.public.$$tbl"
+          rpk topic create "oltp.public.$$tbl" -r 1 -p 1 --brokers redpanda:9092 2>/dev/null || true
+        done
+
+        # Direct-event topics (beyond CDC — generator sends here directly)
+        rpk topic create operation_events -r 1 -p 1 --brokers redpanda:9092 2>/dev/null || true
+        rpk topic create price_overrides  -r 1 -p 1 --brokers redpanda:9092 2>/dev/null || true
+        rpk topic create kitchen_events  -r 1 -p 1 --brokers redpanda:9092 2>/dev/null || true
+        rpk topic create delivery_events -r 1 -p 1 --brokers redpanda:9092 2>/dev/null || true
+
+        echo "=== Topics created ==="
+        rpk topic list --brokers redpanda:9092
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 4. MinIO — Object Storage (S3-compatible)
+  # ===========================================================================
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # MinIO Bucket Init — one-shot
+  # ===========================================================================
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh"]
+    command:
+      - -c
+      - |
+        mc alias set local http://minio:9000 minioadmin minioadmin
+        mc mb --ignore-existing local/bronze
+        mc mb --ignore-existing local/silver
+        echo "=== Buckets created ==="
+        mc ls local
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 5. Hive Metastore DB — PostgreSQL for HMS metadata
+  # ===========================================================================
+  hive-metastore-db:
+    image: postgres:16-alpine
+    container_name: hive-metastore-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive_pass
+      POSTGRES_DB: metastore
+    ports:
+      - "5433:5432"
+    volumes:
+      - hive_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 6. Hive Metastore — Catalog for Iceberg tables
+  # ===========================================================================
+  hive-metastore:
+    build:
+      context: ./init/hive
+      dockerfile: Dockerfile
+    image: hermes-hive:4.0.0-pg
+    container_name: hive-metastore
+    restart: unless-stopped
+    depends_on:
+      hive-metastore-db:
+        condition: service_healthy
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: postgres
+      SERVICE_OPTS: >
+        -Djavax.jdo.option.ConnectionDriverName=org.postgresql.Driver
+        -Djavax.jdo.option.ConnectionURL=jdbc:postgresql://hive-metastore-db:5432/metastore
+        -Djavax.jdo.option.ConnectionUserName=hive
+        -Djavax.jdo.option.ConnectionPassword=hive_pass
+    ports:
+      - "9083:9083"
+    volumes:
+      - ./init/hive/hive-site.xml:/opt/hive/conf/hive-site.xml:ro
+    healthcheck:
+      test: ["CMD", "cat", "/etc/hostname"]
+      interval: 30s
+      timeout: 15s
+      retries: 20
+      start_period: 60s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 7. Spark Master
+  # ===========================================================================
+  spark-master:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    image: hermes-spark:3.5-iceberg
+    container_name: spark-master
+    restart: unless-stopped
+    hostname: spark-master
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark-master --port 7077 --webui-port 8080
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+      SPARK_HOME: /opt/spark
+      SPARK_EXTRA_JARS: /opt/spark/jars_extra/*
+    ports:
+      - "8080:8080"
+      - "7077:7077"
+    volumes:
+      - ./spark/conf/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ./05_spark_bronze.py:/opt/spark/work-dir/05_spark_bronze.py:ro
+      - ./06_spark_silver.py:/opt/spark/work-dir/06_spark_silver.py:ro
+      - ./jars:/opt/spark/jars
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - dw_net
+
+  # ===========================================================================
+  # 8. Spark Worker
+  # ===========================================================================
+  spark-worker:
+    image: hermes-spark:3.5-iceberg
+    container_name: spark-worker
+    restart: unless-stopped
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077 --cores 2 --memory 2G --webui-port 8081
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+      SPARK_HOME: /opt/spark
+      SPARK_EXTRA_JARS: /opt/spark/jars_extra/*
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./spark/conf/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+      - ./05_spark_bronze.py:/opt/spark/work-dir/05_spark_bronze.py:ro
+      - ./06_spark_silver.py:/opt/spark/work-dir/06_spark_silver.py:ro
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 15s
+    networks:
+      - dw_net
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  pg_data:
+  rp_data:
+  minio_data:
+  hive_pg_data:
+
+# =============================================================================
+# Network
+# =============================================================================
+networks:
+  dw_net:
+    driver: bridge
